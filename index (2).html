@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>像素小人上学记</title>
+    <style>
+        * { box-sizing: border-box; user-select: none; }
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #1a1a1a;
+            color: #fff;
+            font-family: 'Courier New', Courier, monospace;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden; /* 防止页面滑动 */
+        }
+        #game-container {
+            position: relative;
+            width: 800px;
+            height: 600px;
+            box-shadow: 0 0 20px rgba(0,0,0,1);
+            border: 4px solid #555;
+        }
+        canvas {
+            display: block;
+            background-color: #333;
+            /* 强制开启像素化渲染，保证方块边缘锐利 */
+            image-rendering: -moz-crisp-edges;
+            image-rendering: -webkit-optimize-contrast;
+            image-rendering: crisp-edges;
+            image-rendering: pixelated;
+        }
+        .ui-layer {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            background: rgba(0, 0, 0, 0.85);
+            z-index: 10;
+        }
+        h1 { font-size: 50px; margin-bottom: 10px; color: #ffeb3b; text-shadow: 3px 3px #000; }
+        p { font-size: 20px; text-align: center; line-height: 1.6; margin-bottom: 40px; color: #ccc;}
+        .btn-container { display: flex; gap: 30px; }
+        button {
+            padding: 15px 40px;
+            font-size: 24px;
+            font-weight: bold;
+            font-family: inherit;
+            cursor: pointer;
+            background-color: #4CAF50;
+            color: white;
+            border: 4px solid #fff;
+            outline: none;
+            transition: transform 0.1s, background-color 0.2s;
+        }
+        button:hover { transform: scale(1.1); }
+        button:active { transform: scale(0.95); }
+        .btn-hard { background-color: #d32f2f; }
+        .btn-hard:hover { background-color: #f44336; }
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        <!-- 游戏渲染画布 -->
+        <canvas id="gameCanvas" width="800" height="600"></canvas>
+        
+        <!-- 界面1：主菜单 -->
+        <div id="ui-menu" class="ui-layer">
+            <h1>🎒 小人上学记</h1>
+            <p>使用键盘 <b>W A S D</b> 或 <b>方向键</b> 移动<br>穿过危险的马路，去教室找到你的电脑座位！</p>
+            <div class="btn-container">
+                <button id="btn-easy">简单模式</button>
+                <button id="btn-hard" class="btn-hard">超级困难</button>
+            </div>
+        </div>
+
+        <!-- 游戏结束提示 -->
+        <div id="ui-gameover" class="ui-layer hidden">
+            <h1 style="color: #f44336;">💥 发生车祸！</h1>
+            <p>你被车撞飞了，今天没法上学了...</p>
+            <button id="btn-restart-fail">返回主菜单</button>
+        </div>
+
+        <!-- 游戏通关提示 -->
+        <div id="ui-win" class="ui-layer hidden">
+            <h1 style="color: #4CAF50;">🎉 成功上学！</h1>
+            <p>你安全抵达了教室，准备开始敲代码！</p>
+            <button id="btn-restart-win">再玩一次</button>
+        </div>
+    </div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+
+    // UI 控制
+    const uiMenu = document.getElementById('ui-menu');
+    const uiGameover = document.getElementById('ui-gameover');
+    const uiWin = document.getElementById('ui-win');
+
+    // 绑定按钮事件
+    document.getElementById('btn-easy').addEventListener('click', () => startGame('easy'));
+    document.getElementById('btn-hard').addEventListener('click', () => startGame('hard'));
+    document.getElementById('btn-restart-fail').addEventListener('click', showMenu);
+    document.getElementById('btn-restart-win').addEventListener('click', showMenu);
+
+    // 键盘监听 (兼容大写锁定和方向键)
+    const keys = {};
+    window.addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; keys[e.key] = true; });
+    window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; keys[e.key] = false; });
+
+    // 游戏全局变量
+    let gameState = 'MENU'; // MENU, ROAD, CLASSROOM, GAMEOVER, WIN
+    let difficulty = 'easy';
+    let cars = [];
+    
+    // 玩家属性
+    const player = { x: 400, y: 550, size: 24, speed: 4 };
+    
+    // 教室目标座位
+    const targetSeat = { x: 0, y: 0, w: 40, h: 40 };
+
+    // --- 核心流程控制 ---
+    function showMenu() {
+        gameState = 'MENU';
+        uiMenu.classList.remove('hidden');
+        uiGameover.classList.add('hidden');
+        uiWin.classList.add('hidden');
+    }
+
+    function startGame(diff) {
+        difficulty = diff;
+        gameState = 'ROAD';
+        
+        // 隐藏所有UI
+        uiMenu.classList.add('hidden');
+        uiGameover.classList.add('hidden');
+        uiWin.classList.add('hidden');
+
+        // 初始化玩家位置 (屏幕底部中间)
+        player.x = 400 - player.size / 2;
+        player.y = 550;
+
+        // 初始化车辆
+        initCars();
+    }
+
+    function initCars() {
+        cars = [];
+        const lanes = 8; // 8条车道
+        const laneHeight = 55;
+        const startY = 70; // 第一条车道Y坐标
+        
+        // 根据难度设置参数
+        const baseSpeed = difficulty === 'hard' ? 4.5 : 2;
+        const randomSpeed = difficulty === 'hard' ? 5 : 2;
+        const carDensity = difficulty === 'hard' ? 4 : 2; // 每车道车辆数
+
+        for (let i = 0; i < lanes; i++) {
+            const y = startY + i * laneHeight;
+            const direction = i % 2 === 0 ? 1 : -1; // 交替方向行驶
+            
+            for (let j = 0; j < carDensity; j++) {
+                cars.push({
+                    x: Math.random() * 800, // 随机初始X坐标
+                    y: y + 10,
+                    w: 60,
+                    h: 35,
+                    speed: (baseSpeed + Math.random() * randomSpeed) * direction,
+                    color: ['#e91e63', '#9c27b0', '#3f51b5', '#00bcd4', '#ff9800', '#fff'][Math.floor(Math.random()*6)]
+                });
+            }
+        }
+    }
+
+    // --- 玩家移动与渲染 ---
+    function updatePlayer() {
+        // 移动逻辑
+        if (keys['w'] || keys['arrowup']) player.y -= player.speed;
+        if (keys['s'] || keys['arrowdown']) player.y += player.speed;
+        if (keys['a'] || keys['arrowleft']) player.x -= player.speed;
+        if (keys['d'] || keys['arrowright']) player.x += player.speed;
+
+        // 边界限制
+        if (player.x < 0) player.x = 0;
+        if (player.x > 800 - player.size) player.x = 800 - player.size;
+        if (player.y > 600 - player.size) player.y = 600 - player.size;
+        if (player.y < 0) player.y = 0;
+    }
+
+    function drawPlayer(x, y) {
+        // 像素风小人：头、身体、书包
+        ctx.fillStyle = '#ffcc80'; // 头
+        ctx.fillRect(x + 4, y, 16, 12);
+        
+        ctx.fillStyle = '#2196f3'; // 衣服
+        ctx.fillRect(x + 2, y + 12, 20, 12);
+        
+        ctx.fillStyle = '#111'; // 腿
+        ctx.fillRect(x + 4, y + 24, 6, 6);
+        ctx.fillRect(x + 14, y + 24, 6, 6);
+        
+        ctx.fillStyle = '#795548'; // 红色小书包
+        ctx.fillRect(x, y + 10, 6, 10);
+    }
+
+    // --- 界面 2：马路场景 ---
+    function renderRoadScene(isPaused) {
+        // 1. 画背景 (马路与人行道)
+        ctx.fillStyle = '#555'; // 柏油路
+        ctx.fillRect(0, 0, 800, 600);
+        
+        ctx.fillStyle = '#9e9e9e'; // 上下人行道
+        ctx.fillRect(0, 0, 800, 60);
+        ctx.fillRect(0, 540, 800, 60);
+
+        // 2. 画斑马线起止点
+        ctx.fillStyle = '#fff';
+        for(let i=0; i<800; i+=40) {
+            ctx.fillRect(i, 40, 20, 20); // 终点提示
+            ctx.fillRect(i, 540, 20, 20); // 起点提示
+        }
+
+        // 3. 画车道虚线
+        ctx.fillStyle = '#ffeb3b';
+        for(let i=1; i<8; i++) {
+            for(let j=0; j<800; j+=60) {
+                ctx.fillRect(j, 70 + i*55, 30, 2);
+            }
+        }
+
+        // 4. 车辆更新与渲染
+        cars.forEach(car => {
+            if (!isPaused) {
+                car.x += car.speed;
+                // 驶出屏幕后从另一边重新出现
+                if (car.speed > 0 && car.x > 800) car.x = -car.w;
+                if (car.speed < 0 && car.x < -car.w) car.x = 800;
+
+                // 碰撞检测 (给玩家留一点像素容错率，判定框稍微收缩)
+                const margin = 4; 
+                if (player.x + margin < car.x + car.w && 
+                    player.x + player.size - margin > car.x &&
+                    player.y + margin < car.y + car.h && 
+                    player.y + player.size - margin > car.y) {
+                    // 被撞了
+                    gameState = 'GAMEOVER';
+                    uiGameover.classList.remove('hidden');
+                }
+            }
+
+            // 画车 (车身、车窗、轮胎)
+            ctx.fillStyle = car.color;
+            ctx.fillRect(car.x, car.y, car.w, car.h);
+            
+            ctx.fillStyle = '#b0bec5'; // 挡风玻璃
+            if(car.speed > 0) ctx.fillRect(car.x + 45, car.y + 5, 10, 25);
+            else ctx.fillRect(car.x + 5, car.y + 5, 10, 25);
+            
+            ctx.fillStyle = '#111'; // 4个轮胎
+            ctx.fillRect(car.x + 10, car.y - 4, 12, 4);
+            ctx.fillRect(car.x + 38, car.y - 4, 12, 4);
+            ctx.fillRect(car.x + 10, car.y + car.h, 12, 4);
+            ctx.fillRect(car.x + 38, car.y + car.h, 12, 4);
+        });
+
+        // 5. 玩家移动逻辑与判定
+        if (!isPaused) {
+            updatePlayer();
+            // 到达对面人行道 -> 进入教室
+            if (player.y < 40) {
+                gameState = 'CLASSROOM';
+                player.x = 400 - player.size / 2;
+                player.y = 560; // 从教室正下方进来
+            }
+        }
+
+        // 6. 画玩家自身
+        drawPlayer(player.x, player.y);
+    }
+
+    // --- 界面 3：教室场景 ---
+    function renderClassroomScene(isPaused) {
+        // 1. 画地板
+        ctx.fillStyle = '#cfd8dc';
+        ctx.fillRect(0, 0, 800, 600);
+        
+        // 2. 黑板与讲台
+        ctx.fillStyle = '#2e7d32'; // 黑板
+        ctx.fillRect(150, 10, 500, 40);
+        ctx.fillStyle = '#fff'; // 粉笔字
+        ctx.font = "bold 20px Courier New";
+        ctx.fillText("HTML5 游戏开发从入门到入土", 250, 38);
+
+        ctx.fillStyle = '#795548'; // 讲台
+        ctx.fillRect(340, 60, 120, 50);
+
+        // 3. 秃头老师 (俯视：肩膀 + 大圆光头)
+        ctx.fillStyle = '#455a64'; // 老师衣服
+        ctx.fillRect(360, 110, 80, 40);
+        ctx.fillStyle = '#ffcc80'; // 闪亮的光头
+        ctx.beginPath();
+        ctx.arc(400, 125, 20, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fff'; // 光头的高光
+        ctx.beginPath();
+        ctx.arc(393, 118, 5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 4. 中央电脑长桌
+        const tableX = 60;
+        const tableY = 240;
+        const tableW = 680;
+        const tableH = 120;
+        ctx.fillStyle = '#8d6e63'; // 木质长桌
+        ctx.fillRect(tableX, tableY, tableW, tableH);
+
+        // 5. 绘制 14 个座位 (上7下7)，13个同学 + 1个空位
+        const colCount = 7;
+        const spacingX = tableW / colCount;
+        const emptySeatIndex = 11; // 第11号位是玩家的位置（下排倒数第二）
+
+        for(let i = 0; i < 14; i++) {
+            let row = i < 7 ? 0 : 1; // 0 是上排(面向下)，1 是下排(面向上)
+            let col = i % 7;
+            
+            let seatX = tableX + col * spacingX + 25;
+            let seatY = row === 0 ? tableY - 45 : tableY + tableH + 5;
+            
+            // 电脑显示器与鼠标
+            let pcX = seatX - 5;
+            let pcY = row === 0 ? tableY + 10 : tableY + tableH - 30;
+            
+            ctx.fillStyle = '#37474f'; // 显示器外壳
+            ctx.fillRect(pcX, pcY, 40, 20);
+            
+            // 下排屏幕亮光
+            if (row === 1) { 
+                ctx.fillStyle = '#b2ebf2'; 
+                ctx.fillRect(pcX + 2, pcY + 2, 36, 16); 
+                // 屏幕里的代码条
+                ctx.fillStyle = '#00bcd4';
+                ctx.fillRect(pcX + 5, pcY + 5, 20, 2);
+                ctx.fillRect(pcX + 5, pcY + 10, 30, 2);
+            }
+
+            // 白色鼠标
+            ctx.fillStyle = '#fff';
+            let mouseX = row === 0 ? pcX - 15 : pcX + 50;
+            ctx.fillRect(mouseX, pcY + 5, 6, 10); 
+
+            // 座位或人物
+            if (i === emptySeatIndex) {
+                // 记录空位目标
+                targetSeat.x = seatX - 5;
+                targetSeat.y = seatY;
+                
+                // 画空凳子 (发绿光提示)
+                ctx.fillStyle = '#4caf50';
+                ctx.fillRect(targetSeat.x, targetSeat.y, targetSeat.w, targetSeat.h);
+                
+                // 箭头指示
+                ctx.fillStyle = '#f44336';
+                ctx.font = "bold 20px Courier New";
+                ctx.fillText("↓ 空位", targetSeat.x - 10, targetSeat.y - 10);
+            } else {
+                // 绘制 13 个其他同学 (肩膀和头)
+                const shirtColors = ['#f44336', '#9c27b0', '#009688', '#ffeb3b', '#ff9800', '#795548', '#607d8b'];
+                ctx.fillStyle = shirtColors[i % shirtColors.length]; // 衣服
+                ctx.fillRect(seatX - 5, seatY, 40, 40); 
+                
+                ctx.fillStyle = '#ffcc80'; // 头
+                let headY = row === 0 ? seatY + 20 : seatY - 5;
+                ctx.fillRect(seatX + 5, headY, 20, 20); 
+                
+                ctx.fillStyle = '#111'; // 头发 (黑色方块)
+                let hairY = row === 0 ? seatY + 30 : seatY - 5;
+                ctx.fillRect(seatX + 5, hairY, 20, 10); 
+            }
+        }
+
+        // 6. 玩家移动逻辑与通关判定
+        if (!isPaused) {
+            updatePlayer();
+            
+            // 判断是否碰到空座位
+            // AABB 碰撞检测
+            if (player.x < targetSeat.x + targetSeat.w && 
+                player.x + player.size > targetSeat.x &&
+                player.y < targetSeat.y + targetSeat.h && 
+                player.y + player.size > targetSeat.y) {
+                
+                gameState = 'WIN';
+                uiWin.classList.remove('hidden');
+            }
+        }
+
+        // 7. 渲染玩家自身
+        drawPlayer(player.x, player.y);
+    }
+
+    // --- 核心渲染循环 ---
+    function gameLoop() {
+        ctx.clearRect(0, 0, 800, 600); // 清空画布
+
+        if (gameState === 'ROAD') {
+            renderRoadScene(false);
+        } 
+        else if (gameState === 'CLASSROOM') {
+            renderClassroomScene(false);
+        } 
+        else if (gameState === 'GAMEOVER') {
+            renderRoadScene(true); // 传入 true 表示暂停游戏逻辑，只画当前帧
+        } 
+        else if (gameState === 'WIN') {
+            renderClassroomScene(true); 
+        }
+
+        requestAnimationFrame(gameLoop);
+    }
+
+    // 启动引擎
+    gameLoop();
+
+</script>
+</body>
+</html>
